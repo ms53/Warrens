@@ -43,14 +43,7 @@ enum class Temperature {
 	Hot
 };
 
-struct River {
-	bool northEast;
-	bool east;
-	bool southEast;
-	bool southWest;
-	bool west;
-	bool northWest;
-};
+
 
 class Tile
 {

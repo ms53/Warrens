@@ -26,6 +26,7 @@ Map::Map(MapSize size, WorldType type)
 		}
 	}
 	generateTerrain(type);
+	generateRivers();
 }
 
 void Map::draw(sf::RenderWindow& window)
@@ -86,6 +87,7 @@ void Map::draw(sf::RenderWindow& window)
 					window.draw(tile.getHex(), states);
 				}
 			}
+			drawRivers(window, states);
 		};
 
 	drawMapAt(wrapOffsetX);
@@ -102,50 +104,6 @@ void Map::draw(sf::RenderWindow& window)
 
 	if (rightEdge > mapRight)
 		drawMapAt(wrapOffsetX + worldW);
-}
-
-float Map::macroArchipelago(const sf::Vector2f& p, Perlin& n) const
-{
-	float v = n.octaveNoise(p.x * 0.002f, p.y * 0.002f, 5, 0.5f);
-
-	// crush land into rare islands
-	v = std::pow(v, 2.5f);
-	return v;
-}
-
-float Map::macroContinents(const sf::Vector2f& p, Perlin& n) const
-{
-	float v = n.octaveNoise(p.x * 0.0008f, p.y * 0.0008f, 4, 0.5f);
-
-	// soften into large landmasses
-	v = 0.5f + std::tanh((v - 0.5f) * 3.0f) * 0.5f;
-	return v;
-}
-
-float Map::macroPangaea(const sf::Vector2f& p, Perlin& n) const
-{
-	sf::Vector2f center(mapWorldWidth * 0.5f, mapWorldHeight * 0.5f);
-
-	float dx = (p.x - center.x);
-	float dy = (p.y - center.y);
-
-	float dist = std::sqrt(dx * dx + dy * dy);
-	float radius = std::min(mapWorldWidth, mapWorldHeight) * 0.5f;
-
-	float base = 1.0f - (dist / radius);
-
-	float nval = n.octaveNoise(p.x * 0.001f, p.y * 0.001f, 3, 0.5f);
-
-	return std::clamp(base + (nval - 0.5f) * 0.2f, 0.f, 1.f);
-}
-
-float Map::macroFractal(const sf::Vector2f& p, Perlin& n) const
-{
-	float v = n.octaveNoise(p.x * 0.0008f, p.y * 0.0008f, 4, 0.5f);
-
-	// soften into large landmasses
-	v = 0.5f + std::tanh((v - 0.5f) * 3.0f) * 0.5f;
-	return v;
 }
 
 float Map::macroInlandSea(const sf::Vector2f& p, Perlin& noise) const
@@ -817,27 +775,6 @@ void Map::generateTerrain(WorldType type)
 		{
 			auto macro = [&](const sf::Vector2f& p) -> float
 				{
-					switch (type)
-					{
-					case WorldType::Archipelago:
-						//return macroArchipelago(p, noise);
-
-					case WorldType::Continents:
-						//return macroContinents(p, noise);
-
-					case WorldType::Pangaea:
-						//return macroPangaea(p, noise);
-
-					case WorldType::Fractal:
-						//return macroFractal(p, noise);
-
-					case WorldType::Terra:
-						//return macroContinents(p, noise);
-
-					case WorldType::InlandSea:
-						return 1.0f - macroContinents(p, noise);
-					}
-
 					return 0.5f;
 				};
 
@@ -1112,6 +1049,167 @@ bool Map::isLand(const Tile& tile)
 	return e == Elevation::Flat ||
 		e == Elevation::Hill ||
 		e == Elevation::Mountain;
+}
+
+void Map::generateRivers() {
+	rivers.clear();
+	std::vector<Tile*> sources;
+	for (Tile& tile : tiles)
+	{
+		if (tile.getElevationType() == Elevation::Mountain ||
+			tile.getElevationType() == Elevation::Hill)
+		{
+			sources.push_back(&tile);
+		}
+		std::sort(sources.begin(), sources.end(), [](const Tile* a, const Tile* b) {
+			return a->getElevation() > b->getElevation();
+			});
+
+		std::uint32_t nextRiverId = 1;
+		for (Tile* source : sources) {
+			if (source->getElevationType() == Elevation::Hill)
+				continue;
+
+			bool alreadyHasRiver = false;
+			for (const River& river : rivers) {
+				if (river.containsTile(source->getX(), source->getY()))
+				{
+					alreadyHasRiver = true;
+					break;
+				}
+			}
+			if (alreadyHasRiver)
+				continue;
+
+			River river(nextRiverId++, { source->getX(), source->getY() });
+			Tile* current = source;
+			std::vector<bool> visited(tiles.size(), false);
+
+			bool reachedWater = false;
+			bool joinedRiver = false;
+
+			const int maxSteps = width * height;
+
+			for (int step = 0; step < maxSteps; ++step)
+			{
+				int currentIndex = current->getY() * width + current->getX();
+
+				if (visited[currentIndex]) break;
+
+				visited[currentIndex] = true;
+
+				std::vector<Tile*> neighbors;
+				getNeighbors(current->getX(), current->getY(), neighbors);
+				Tile* lowest = nullptr;
+
+				for (Tile* neighbor : neighbors) {
+					if (!neighbor) continue;
+					if (neighbor->getElevationType() == Elevation::Deep_Sea ||
+						neighbor->getElevationType() == Elevation::Shallow_Sea)
+					{
+						lowest = neighbor;
+						break;
+					}
+					if (neighbor->getElevation() < current->getElevation())
+					{
+						if (!lowest ||
+							neighbor->getElevation() <
+							lowest->getElevation()) {
+							lowest = neighbor;
+						}
+					}
+				}
+				if (!lowest) break;
+				river.addTile({ lowest->getX(), lowest->getY() });
+				if (lowest->getElevationType() == Elevation::Deep_Sea ||
+					lowest->getElevationType() == Elevation::Shallow_Sea)
+				{
+					reachedWater = true;
+					break;
+				}
+
+				for (const River& existing : rivers)
+				{
+					if (existing.containsTile(lowest->getX(), lowest->getY()))
+					{
+						joinedRiver = true;
+						break;
+					}
+				}
+				if (joinedRiver)
+					break;
+				current = lowest;
+			}
+
+			if (river.route.size() >= 5 &&
+				(reachedWater || joinedRiver))
+			{
+				rivers.push_back(std::move(river));
+			}
+		}
+	}
+}
+
+void Map::drawRivers(sf::RenderWindow& window, const sf::RenderStates& states)
+{
+	for (const River& river : rivers) {
+		if (river.route.size() < 2)
+			continue;
+
+		// Larger rivers have a wider channel.
+		float thickness = std::clamp(
+			2.0f + river.route.size() * 0.08f,
+			2.0f,
+			10.0f
+		);
+
+		for (std::size_t i = 1;
+			i < river.route.size(); ++i) {
+
+			Tile* a = getTile(
+				river.route[i - 1].x,
+				river.route[i - 1].y
+			);
+
+			Tile* b = getTile(
+				river.route[i].x,
+				river.route[i].y
+			);
+
+			if (!a || !b)
+				continue;
+
+			sf::Vector2f start =
+				a->getHex().getPosition();
+
+			sf::Vector2f end =
+				b->getHex().getPosition();
+
+			sf::Vector2f delta = end - start;
+
+			float length = std::sqrt(
+				delta.x * delta.x +
+				delta.y * delta.y
+			);
+			
+			sf::Angle angle = sf::degrees(std::atan2(
+				delta.y, delta.x
+			) * 180.0f / 3.14159265f);
+
+			sf::RectangleShape segment(
+				sf::Vector2f(length, thickness)
+			);
+
+			segment.setOrigin({ 0.f, thickness / 2.f });
+			segment.setPosition(start);
+			segment.setRotation(angle);
+			segment.setFillColor(
+				sf::Color(40, 150, 230)
+			);
+
+			window.draw(segment, states);
+		}
+	}
 }
 
 void Map::updateWrapping(float cameraX)
